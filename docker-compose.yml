@@ -9,7 +9,9 @@ name: stick-word-group
 services:
   waha:
     # Tag fixada (nunca `latest`): engine GOWS, sem Chromium. Tags em hub.docker.com/r/devlikeapro/waha.
-    image: devlikeapro/waha:gows-2026.8.2
+    # Atualize ao menos a cada poucos meses: o WhatsApp recusa cliente velho com `Client outdated (405)`
+    # e a sessão vai a FAILED, o que parece um ban (M66, docs/ideas/lessons_learned.md).
+    image: devlikeapro/waha:gows-2026.11.1
     restart: unless-stopped
     mem_limit: 400m
     # Só no loopback da VM: o painel e o QR code são acessados por túnel IAP (infra/pair.sh).

@@ -18,10 +18,14 @@ Um `STOPPED` isolado logo depois de um deploy é normal (o container reinicia e 
 
 1. Veja o estado: `bash infra/logs.sh` (procure `waha_status`) ou abra o painel do WAHA com
    `bash infra/pair.sh` e olhe a sessão `default`.
-2. Reinicie só o WAHA: `bash infra/ssh.sh` → `cd /opt/stick-word-group && sudo docker compose restart waha`.
-3. Voltou a `WORKING`? Era instabilidade. Pare aqui.
-4. Pediu QR (`SCAN_QR_CODE`)? Tente **re-parear o mesmo número** (passo 3A).
-5. O WhatsApp no celular do bot mostra "número banido", "conta bloqueada" ou não deixa parear? É ban
+2. **Versão velha não é ban (M66):** procure `Client outdated` no log do WAHA
+   (`bash infra/logs.sh waha`). Se aparecer, o WhatsApp recusou a versão do WAHA: atualize a tag
+   `devlikeapro/waha:gows-...` no `docker-compose.yml` para a mais recente (hub.docker.com) e faça o
+   deploy. Pare aqui.
+3. Reinicie só o WAHA: `bash infra/ssh.sh` → `cd /opt/stick-word-group && sudo docker compose restart waha`.
+4. Voltou a `WORKING`? Era instabilidade. Pare aqui.
+5. Pediu QR (`SCAN_QR_CODE`)? Tente **re-parear o mesmo número** (passo 3A).
+6. O WhatsApp no celular do bot mostra "número banido", "conta bloqueada" ou não deixa parear? É ban
    (passo 3B).
 
 ## 3A. Sessão deslogada, número ok: re-parear

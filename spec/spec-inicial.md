@@ -732,6 +732,7 @@ Crie a interface `Channel` (enviar texto, enviar arquivo, enviar voz, marcar com
 | M63 | Ranking mostra número e nome salvo, sem Daily/Weekly (seção 5.2, ADR-0061): `LinhaAluno.numero`, coluna "Number" no PDF | `make check` passa; o PDF traz o nome (ou "—") e o `+número` de cada aluno, sem as colunas Daily e Weekly |
 | M64 | Infra em Terraform e projeto GCP próprio `stick-word-group` (seção 10, ADR-0063): `infra/terraform/` substitui os `infra/setup*.sh`; recursos renomeados de `vocabot`/`anki-whatsapp` para `stick-word-group` | `terraform validate` passa; `terraform plan` logo após o `apply` não mostra mudanças; o estado não contém valor de segredo; `make check` passa |
 | M65 | Memória por aluno no grupo (seção 5.7, ADR-0064, substitui o ADR-0011): `domain/memoria.py` (Leitner por aluno a partir de `respostas/` da diária), `srs.reagendar` por cobertura da turma, vocabulário e pergunta do semanal pela necessidade de quem é marcado (`semanal_foco`); o semanal só consome | `make check` passa; um acerto só não sobe a palavra se a turma não mostrou que sabe; com um aluno ativo, o acerto dele sobe; erros de outros derrubam; o vocabulário do semanal começa pelo que a turma esquece; cada marcado recebe a pergunta da palavra que ele errou; responder o semanal não mexe na memória nem no cartão |
+| M66 | WAHA atualizado para `gows-2026.11.1` (seção 10.7): a `gows-2026.8.2` era recusada com `Client outdated (405)`; runbook de banimento confere a versão antes de concluir que é ban; lição em `docs/ideas/lessons_learned.md` | `make check` passa; `docker compose config` valida; um WAHA local com a tag nova pareia e fica `WORKING` |
 
 **Opcional antes do M8:** subir o compose localmente (`docker compose up`) e parear um teste no próprio computador. Se fizer isso, use um volume de sessão separado, porque o número só pode ter uma sessão do WAHA ativa por vez.
 
@@ -809,7 +810,7 @@ Mostre também como ver a senha do painel **localmente e só quando eu pedir** (
 
 ### 10.7 `docker-compose.yml`
 - `waha`:
-  - imagem com **tag fixada**, engine `GOWS` (hoje `devlikeapro/waha:gows-2026.8.2`; desde a 2026.6.1 o WAHA não separa mais Core/Plus);
+  - imagem com **tag fixada**, engine `GOWS` (hoje `devlikeapro/waha:gows-2026.11.1`; desde a 2026.6.1 o WAHA não separa mais Core/Plus). M66: o WhatsApp recusa cliente velho (`Client outdated (405)` no log do WAHA, sessão em `FAILED`), então a tag precisa ser atualizada de tempos em tempos;
   - volume `waha_sessions` na pasta de sessões;
   - API key e credenciais do painel vindas do `.env`;
   - webhook para `http://bot:8000/waha/webhook` com os eventos `message` e `session.status`;
