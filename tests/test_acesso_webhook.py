@@ -222,6 +222,15 @@ def test_entrada_em_grupo_ja_autorizado_nao_gera_pendente(ambiente: Ambiente) ->
     assert ambiente.banco.listar_grupos_pendentes() == []
 
 
+def test_voltar_a_uma_turma_ativa_marca_o_link_para_ler(ambiente: Ambiente) -> None:
+    """M67 (ADR-0066): readicionado ou aprovado depois do `/rejoin`, o bot lê o link de novo."""
+    ambiente.cliente.post("/waha/webhook", json=_entrada_no_grupo(GRUPO_FIXO))
+
+    convite = ambiente.banco.obter_convite(GRUPO_FIXO)
+    assert convite is not None and convite.proxima_leitura is not None
+    assert ambiente.banco.obter_convite(GRUPO) is None  # grupo pendente: nada a ler ainda
+
+
 def test_o_id_do_grupo_novo_aparece_no_log_uma_vez(
     ambiente: Ambiente, caplog: pytest.LogCaptureFixture
 ) -> None:

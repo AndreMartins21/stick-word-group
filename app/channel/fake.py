@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
-from app.channel.base import MidiaGrandeDemais
+from app.channel.base import MidiaGrandeDemais, SemPermissaoDeConvite
 
 
 @dataclass
@@ -26,6 +26,14 @@ class FakeChannel:
     nomes_de_grupos: dict[str, str] = field(default_factory=dict)
     midias: dict[str, bytes] = field(default_factory=dict)  # url -> conteúdo (M38)
     downloads: list[str] = field(default_factory=list)  # urls baixadas (M41)
+    # M67/M68 (ADR-0066): grupo -> código do link; o bot está nos grupos de `grupos_do_bot`.
+    convites_de_grupos: dict[str, str] = field(default_factory=dict)
+    grupos_do_bot: set[str] = field(default_factory=set)
+    grupos_sem_permissao: set[str] = field(default_factory=set)
+    grupos_com_aprovacao: set[str] = field(default_factory=set)
+    falha_ao_ler_convite: bool = False
+    falha_ao_entrar: bool = False
+    entradas: list[str] = field(default_factory=list)  # códigos usados em `join_group`
 
     async def send_text(
         self, chat_id: str, text: str, mentions: Sequence[str] | None = None
@@ -81,3 +89,27 @@ class FakeChannel:
         if max_bytes is not None and len(self.midias[url]) > max_bytes:
             raise MidiaGrandeDemais(url)
         return self.midias[url]
+
+    async def group_invite_code(self, chat_id: str) -> str:
+        if self.falha_ao_ler_convite:
+            raise RuntimeError("falha simulada ao ler o convite")
+        if chat_id not in self.grupos_do_bot or chat_id in self.grupos_sem_permissao:
+            raise SemPermissaoDeConvite(chat_id)
+        return self.convites_de_grupos[chat_id]
+
+    async def group_join_approval_required(self, chat_id: str) -> bool | None:
+        return chat_id in self.grupos_com_aprovacao
+
+    async def bot_in_group(self, chat_id: str) -> bool | None:
+        return chat_id in self.grupos_do_bot
+
+    async def join_group(self, code: str) -> str:
+        self.entradas.append(code)
+        if self.falha_ao_entrar:
+            raise RuntimeError("falha simulada ao entrar no grupo")
+        grupo = next((g for g, c in self.convites_de_grupos.items() if c == code), None)
+        if grupo is None:
+            raise RuntimeError("link inválido")
+        if grupo not in self.grupos_com_aprovacao:
+            self.grupos_do_bot.add(grupo)
+        return grupo

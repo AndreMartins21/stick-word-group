@@ -9,6 +9,17 @@ do "o que deu errado e por quê".
 
 ## WhatsApp e WAHA
 
+### WAHA parado no tempo: `Client outdated (405)` parece ban, mas não é
+- **Sintoma:** depois de semanas com a VM desligada, a sessão subia e ia direto para `FAILED`, sem
+  QR. No log do WAHA: `Client outdated (405) connect failure (client version: 2.3000...)` e o evento
+  `err-client-outdated` (visto num teste local em 2026-12-09 com a `gows-2026.8.2`).
+- **Causa:** o WhatsApp recusa versões antigas do cliente web, e a imagem fixada (corretamente, sem
+  `latest`) ficou para trás. A `gows-2026.11.1` conectou de primeira.
+- **Correção (M66):** tag atualizada no `docker-compose.yml`; o runbook de banimento manda procurar
+  `Client outdated` antes de concluir que é ban.
+- **Lição:** fixar a versão continua certo, mas ela tem prazo de validade. Conferir a tag do WAHA a
+  cada poucos meses, e sempre antes de religar a VM depois de muito tempo parada.
+
 ### O número real da conta pode não ter o nono dígito
 - **Sintoma:** o bot recebia a mensagem, marcava como lida, mas a resposta nunca chegava. No WAHA:
   `no LID found for <número com 9>@s.whatsapp.net from server`.

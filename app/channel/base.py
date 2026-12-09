@@ -10,6 +10,10 @@ class MidiaGrandeDemais(Exception):
     """A mídia passa do `max_bytes` pedido em `Channel.download_media` (M41, ADR-0039)."""
 
 
+class SemPermissaoDeConvite(Exception):
+    """O bot é membro comum e o grupo está com "Convidar via link" desligada (M67, ADR-0066)."""
+
+
 class Channel(Protocol):
     """Enviar texto, arquivo e voz, marcar como lido, digitando. Implementações: WahaChannel, ConsoleChannel,
     FakeChannel — trocável no futuro por Cloud API ou Telegram sem tocar na lógica de negócio."""
@@ -69,4 +73,35 @@ class ChannelComLid(Channel, Protocol):
         avisa o grupo. O WAHA exige a API key e a URL pode apontar para o host de fora do compose.
         Com `max_bytes` (M41, ADR-0039) o download é interrompido ao passar do limite e levanta
         `MidiaGrandeDemais`, sem nunca guardar a mídia inteira na memória."""
+        ...
+
+
+class ChannelDeConvites(Channel, Protocol):
+    """O link de convite de cada turma e a volta aos grupos pelo link (M67/M68, ADR-0066). O
+    código é sensível (quem o tem entra no grupo): nenhuma implementação o loga."""
+
+    async def bot_ids(self) -> set[str]:
+        """Os dígitos do número e do LID do próprio bot. Nunca levanta: se falhar, vazio."""
+        ...
+
+    async def group_invite_code(self, chat_id: str) -> str:
+        """O código atual do link (`https://chat.whatsapp.com/<código>`). Só lê: nunca redefine o
+        link. Levanta `SemPermissaoDeConvite` quando o WhatsApp recusa por permissão e outra
+        exceção em qualquer outra falha."""
+        ...
+
+    async def group_join_approval_required(self, chat_id: str) -> bool | None:
+        """Se o grupo exige aprovação de admin para entrar ("Aprovar novos membros"). Nunca
+        levanta: `None` quando não dá para saber."""
+        ...
+
+    async def bot_in_group(self, chat_id: str) -> bool | None:
+        """Se o bot é participante agora (pelos participantes, não pela lista de grupos, que fica
+        em cache). Nunca levanta: `None` quando não dá para saber."""
+        ...
+
+    async def join_group(self, code: str) -> str:
+        """Entra no grupo pelo código e devolve o id do grupo. Sem retentativa (entrar duas vezes
+        não faz sentido). Levanta se falhar. Com aprovação exigida, pode voltar sem erro e o bot
+        ainda não estar no grupo: quem chama confere com `bot_in_group`."""
         ...

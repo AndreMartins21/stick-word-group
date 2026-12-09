@@ -22,12 +22,15 @@ from app import messages
 from app.channel.base import Channel
 from app.channel.parser import numero_esta_na_lista
 from app.domain.choices import normalizar
+from app.domain.convites import Cobertura, cobertura
 from app.domain.models import ordem_do_nivel
 from app.domain.ranking import Turma, calcular, meses_atras
+from app.flows import reentrada
 from app.flows.base import bloq
 from app.flows.papeis import rebaixar_em_todos
 from app.logging_config import id_curto, registrar_evento
 from app.repo.base import Banco
+from app.services.convites import marcar_para_ler
 from app.services.relatorio_ranking import gerar_pdf_ranking
 
 logger = logging.getLogger(__name__)
@@ -110,6 +113,8 @@ def ativar_grupo(a: Acesso, grupo_id: str, numero: str, nome: str | None) -> Res
     if len(a.banco.listar_grupos_ativos()) >= a.max_grupos:
         return Resultado.LIMITE
     a.banco.ativar_grupo(grupo_id, nome=nome, por=so_digitos(numero), agora=a.agora())
+    # M67 (ADR-0066): o link da turma é lido no próximo tick; sem permissão, o grupo é avisado.
+    marcar_para_ler(a.banco, grupo_id, a.agora())
     registrar_evento(logger, "grupo_ativado", espaco=id_curto(grupo_id))
     return Resultado.ATIVADO
 
@@ -169,7 +174,7 @@ def _comando_privado(texto: str, prefixo: str = "!") -> tuple[str, list[str]] | 
         return None
     return (
         (comando, partes[1:])
-        if comando in {"groups", "grupos", "admin", "teachers", "teacher", "ranking"}
+        if comando in {"groups", "grupos", "admin", "teachers", "teacher", "ranking", "rejoin"}
         else None
     )
 
@@ -186,6 +191,10 @@ async def comando_privado(a: Acesso, texto: str, numero: str) -> str | list[str]
         if not a.eh_dono(numero):
             return None
         return await bloq(_admin, a, argumentos, so_digitos(numero))
+    if comando == "rejoin":
+        if not a.eh_dono(numero):
+            return None
+        return await bloq(_rejoin, a, argumentos)
     if not await bloq(eh_admin, a, numero):
         return None
     if comando == "ranking":
@@ -193,6 +202,18 @@ async def comando_privado(a: Acesso, texto: str, numero: str) -> str | list[str]
     if comando in {"teachers", "teacher"}:
         return await bloq(_professores, a, argumentos, so_digitos(numero))
     return await _grupos(a, argumentos)
+
+
+def _rejoin(a: Acesso, argumentos: list[str]) -> str:
+    """`/rejoin` (M68, ADR-0066): só o dono, já com o número novo pareado."""
+    opcao = normalizar(argumentos[0]) if argumentos else ""
+    if opcao == "":
+        return reentrada.iniciar(a.banco, a.agora(), lambda g: grupo_autorizado(a, g))
+    if opcao == "status":
+        return reentrada.situacao(a.banco)
+    if opcao in {"stop", "pause"}:
+        return reentrada.parar(a.banco)
+    return messages.REJOIN_USO
 
 
 def _admin(a: Acesso, argumentos: list[str], dono: str) -> str:
@@ -304,6 +325,15 @@ async def _staff(a: Acesso) -> Callable[[str], bool]:
     return eh_staff
 
 
+_MARCA_DA_COBERTURA = {
+    Cobertura.RECUPERAVEL: messages.COBERTURA_OK,
+    Cobertura.PRECISA_APROVACAO: messages.COBERTURA_APROVACAO,
+    Cobertura.SEM_PERMISSAO: messages.COBERTURA_SEM_PERMISSAO,
+    Cobertura.FORA_DO_GRUPO: messages.COBERTURA_FORA,
+    Cobertura.DESCONHECIDA: messages.COBERTURA_DESCONHECIDA,
+}
+
+
 @dataclass(frozen=True)
 class _Turma:
     """Uma linha do `/groups`: o nome salvo no `!activate` ou, sem ele, o assunto do grupo no
@@ -360,6 +390,8 @@ async def _grupos(a: Acesso, argumentos: list[str]) -> str:
 
     fixos = await _turmas(a, [(g, None) for g in a.grupos_fixos], eh_staff)
     pendentes = await bloq(a.banco.listar_grupos_pendentes)
+    convites = {c.grupo_id: c for c in await bloq(a.banco.listar_convites)}
+    marcas = [_MARCA_DA_COBERTURA[cobertura(convites.get(t.id))] for t in [*ativos, *fixos]]
     agora = a.agora()
     return messages.grupos(
         [t.linha for t in ativos],
@@ -373,4 +405,5 @@ async def _grupos(a: Acesso, argumentos: list[str]) -> str:
         ],
         a.max_grupos,
         a.prefixo,
+        marcas,
     )

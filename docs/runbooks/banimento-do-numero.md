@@ -18,10 +18,14 @@ Um `STOPPED` isolado logo depois de um deploy é normal (o container reinicia e 
 
 1. Veja o estado: `bash infra/logs.sh` (procure `waha_status`) ou abra o painel do WAHA com
    `bash infra/pair.sh` e olhe a sessão `default`.
-2. Reinicie só o WAHA: `bash infra/ssh.sh` → `cd /opt/stick-word-group && sudo docker compose restart waha`.
-3. Voltou a `WORKING`? Era instabilidade. Pare aqui.
-4. Pediu QR (`SCAN_QR_CODE`)? Tente **re-parear o mesmo número** (passo 3A).
-5. O WhatsApp no celular do bot mostra "número banido", "conta bloqueada" ou não deixa parear? É ban
+2. **Versão velha não é ban (M66):** procure `Client outdated` no log do WAHA
+   (`bash infra/logs.sh waha`). Se aparecer, o WhatsApp recusou a versão do WAHA: atualize a tag
+   `devlikeapro/waha:gows-...` no `docker-compose.yml` para a mais recente (hub.docker.com) e faça o
+   deploy. Pare aqui.
+3. Reinicie só o WAHA: `bash infra/ssh.sh` → `cd /opt/stick-word-group && sudo docker compose restart waha`.
+4. Voltou a `WORKING`? Era instabilidade. Pare aqui.
+5. Pediu QR (`SCAN_QR_CODE`)? Tente **re-parear o mesmo número** (passo 3A).
+6. O WhatsApp no celular do bot mostra "número banido", "conta bloqueada" ou não deixa parear? É ban
    (passo 3B).
 
 ## 3A. Sessão deslogada, número ok: re-parear
@@ -46,11 +50,19 @@ banido mais rápido.
 3. **Pareie o número reserva**: `bash infra/pair.sh` e escaneie o QR com o WhatsApp Business dele.
 4. **Redeploy** para o `BOT_NUMBER` novo valer: em Actions, rode o workflow de deploy (ou faça um merge
    qualquer na `main`).
-5. **Adicione o número novo a cada grupo** (um admin do grupo faz isso). O vocabulário, as turmas e as
-   configurações continuam, porque ficam no Firestore pelo **id do grupo**, não pelo número.
-6. Em cada grupo, mande `!group` para conferir. Se aparecer como pendente, um admin do bot manda
+5. **Volte às turmas pelo link guardado (M68, ADR-0066):** do seu WhatsApp, mande `/rejoin` para o
+   número novo. Ele entra num grupo a cada 4 a 8 min, as turmas mais ativas primeiro, e avisa cada
+   turma. Acompanhe com `/rejoin status`; `/rejoin stop` pausa e `/rejoin` retoma. No fim, você
+   recebe o resumo. **Só as turmas que o resumo listar** (sem "Convidar via link", esperando
+   aprovação de admin ou com falha) precisam de um admin do grupo adicionando o número à mão. O
+   vocabulário, as turmas e as configurações continuam, porque ficam no Firestore pelo **id do
+   grupo**, não pelo número.
+   Se a volta pausar sozinha (3 falhas seguidas), confira se a sessão está `WORKING` antes de
+   mandar `/rejoin` de novo.
+6. Nas turmas adicionadas à mão, mande `!group` para conferir. Se aparecer como pendente, um admin do bot manda
    `!activate` (o bot sai de grupo pendente depois de 24 h).
-7. **Avise as turmas** (modelo abaixo) e peça que salvem o número novo.
+7. **Avise as turmas adicionadas à mão** (modelo abaixo) e peça que salvem o número novo. As que
+   voltaram pelo `/rejoin` já recebem um aviso curto do próprio bot.
 
 ### Modelo de aviso às turmas
 
@@ -71,6 +83,9 @@ banido mais rápido.
 - Lembretes escalonados entre 18:40 e 19:20 (M55, ADR-0053), para o número não disparar uma rajada
   às 19:00:00.
 - Grupos só entram por `!activate` de um admin (M15).
+- **O link de cada turma é guardado todo dia** (M67, ADR-0066), num horário sorteado. Antes de
+  precisar, confira no `/groups` a linha `Recoverable if my number changes: X/Y`: turmas com `⚠️`
+  estão com "Convidar via link" desligada (contra os termos) e não voltariam sozinhas.
 
 ## 6. O que não dá para fazer
 

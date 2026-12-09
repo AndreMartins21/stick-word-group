@@ -807,3 +807,63 @@ def test_listar_respostas_desde_corta_as_antigas_e_guarda_o_tipo(repo: Repositor
     assert [r.tipo for r in repo.listar_respostas(desde=T1)] == ["semanal"]
     assert [r.tipo for r in repo.listar_respostas(desde=T0)] == ["diaria", "semanal"]
     assert len(repo.listar_respostas()) == 2
+
+
+# --- Link de convite e reentrada (M67/M68, ADR-0066) ----------------------------------------
+
+
+def test_convite_ausente_e_none_e_depois_persiste_todos_os_campos(banco: Banco) -> None:
+    from app.domain.convites import Convite, StatusConvite, StatusReentrada
+
+    assert banco.obter_convite(GRUPO) is None
+    convite = Convite(
+        grupo_id=GRUPO,
+        codigo="AbCdEfGhIjKlMnOpQrStUv",
+        status=StatusConvite.SEM_PERMISSAO,
+        lido_em=T0,
+        proxima_leitura=T1,
+        ultima_presenca=T0,
+        ids_do_bot=("5531900000000", "123456789"),
+        falhas_seguidas=2,
+        aprovacao_exigida=True,
+        avisos_enviados=1,
+        ultimo_aviso_em=T0,
+        reentrada=StatusReentrada.NA_FILA,
+        reentrada_em=T1,
+    )
+    banco.salvar_convite(convite)
+
+    assert banco.obter_convite(GRUPO) == convite
+    assert banco.listar_convites() == [convite]
+
+
+def test_convites_vencidos_vem_os_mais_atrasados_primeiro_e_respeitam_o_limite(
+    banco: Banco,
+) -> None:
+    from app.domain.convites import Convite
+
+    outro, terceiro, parado = (f"12036300000000000{i}@g.us" for i in (1, 2, 3))
+    banco.salvar_convite(Convite(grupo_id=GRUPO, proxima_leitura=T0))
+    banco.salvar_convite(Convite(grupo_id=outro, proxima_leitura=T0 - timedelta(hours=1)))
+    banco.salvar_convite(Convite(grupo_id=terceiro, proxima_leitura=T1))  # ainda não venceu
+    banco.salvar_convite(Convite(grupo_id=parado))  # sem próxima leitura: nunca volta
+
+    assert [c.grupo_id for c in banco.listar_convites_vencidos(T0, 10)] == [outro, GRUPO]
+    assert [c.grupo_id for c in banco.listar_convites_vencidos(T0, 1)] == [outro]
+
+
+def test_estado_da_reentrada_comeca_parado_e_persiste(banco: Banco) -> None:
+    from app.domain.convites import EstadoReentrada
+
+    assert banco.obter_estado_reentrada() == EstadoReentrada()
+    estado = EstadoReentrada(
+        ativa=True,
+        pausada=False,
+        iniciada_em=T0,
+        proxima_entrada_em=T1,
+        falhas_seguidas=1,
+        fila=(GRUPO, "120363000000000001@g.us"),
+    )
+    banco.salvar_estado_reentrada(estado)
+
+    assert banco.obter_estado_reentrada() == estado
