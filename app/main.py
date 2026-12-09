@@ -13,8 +13,9 @@ import hmac as hmac_lib
 import json
 import logging
 import os
+import random
 import re
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import lru_cache
@@ -52,6 +53,7 @@ from app.repo.firestore import FirestoreBanco
 from app.repo.memory import MemoryBanco
 from app.services import custo
 from app.services.audio import ServicoAudio
+from app.services.convites import GuardiaoDeConvites, Reentrada, marcar_para_ler
 from app.services.lembretes import Agendador
 from app.services.llm import criar_tutor
 from app.services.log_handler import criar_handler_da_nuvem
@@ -189,6 +191,14 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     app.state.router = router
 
+    def grupo_autorizado(grupo_id: str) -> bool:
+        return admin.grupo_autorizado(_acesso(settings, canal, banco), grupo_id)
+
+    def avisar_dono(texto: str) -> Awaitable[None]:
+        return canal.send_text(f"{settings.dono}@c.us", texto)
+
+    # M67/M68 (ADR-0066): o fator aleatório das leituras do link e dos intervalos da reentrada.
+    sorteio = random.SystemRandom()
     # M10/M35/M36: revisão diária e desafio semanal dos grupos (ADR-0012) — laço em segundo plano,
     # um minuto por vez; só dispara com um chat_id real já aprendido de uma mensagem recebida.
     agendador = Agendador(
@@ -197,12 +207,29 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         agora=agora_utc,
         fuso=ZoneInfo(settings.timezone),
         sair_do_grupo=canal.leave_group,
-        grupo_autorizado=lambda grupo_id: admin.grupo_autorizado(
-            _acesso(settings, canal, banco), grupo_id
-        ),
+        grupo_autorizado=grupo_autorizado,
         destino_de_metricas=_criar_destino_metricas(settings),
         orcamento=orcamento,
-        avisar_dono=lambda texto: canal.send_text(f"{settings.dono}@c.us", texto),
+        avisar_dono=avisar_dono,
+        convites=GuardiaoDeConvites(
+            banco=banco,
+            canal=canal,
+            agora=agora_utc,
+            sortear=sorteio.uniform,
+            grupos_a_cobrir=lambda: [
+                *(g.id for g in banco.listar_grupos_ativos()),
+                *settings.grupos_permitidos,
+            ],
+            grupo_autorizado=grupo_autorizado,
+            avisar_dono=avisar_dono,
+        ),
+        reentrada=Reentrada(
+            banco=banco,
+            canal=canal,
+            agora=agora_utc,
+            sortear=sorteio.uniform,
+            avisar_dono=avisar_dono,
+        ),
     )
     app.state.agendador = agendador
     tarefa_do_agendador = asyncio.create_task(agendador.rodar())
@@ -465,6 +492,9 @@ async def _tratar_entrada_em_grupo(
 ) -> None:
     grupo_id = evento.payload.group.id
     if await run_in_threadpool(admin.grupo_autorizado, _acesso(settings, channel, banco), grupo_id):
+        # M67 (ADR-0066): de volta a uma turma ativa (readicionado, ou aprovado depois do
+        # `/rejoin`): lê o link no próximo tick.
+        await run_in_threadpool(marcar_para_ler, banco, grupo_id, agora_utc())
         return
     _logar_grupo_uma_vez(grupo_id)
     await _registrar_pendente(banco, grupo_id)

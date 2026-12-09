@@ -75,6 +75,7 @@ operacional: numeração, status e o índice.
 | [0063](0063-infra-em-terraform-e-projeto-gcp-proprio.md) | Infra em Terraform, num projeto GCP próprio (stick-word-group), sem o nome vocabot | Aceito | 2026-10-27 |
 | [0064](0064-memoria-por-aluno-e-cartao-do-grupo-pela-cobertura.md) | Memória por aluno no grupo e cartão da turma pela cobertura, no lugar do SM-2 | Aceito | 2026-10-28 |
 | [0065](0065-admin-faz-tudo-que-o-professor-faz.md) | Admin do bot faz tudo o que um professor faz | Aceito | 2026-11-04 |
+| [0066](0066-recuperacao-dos-grupos-pelo-link-de-convite.md) | Recuperar as turmas pelo link de convite, com o job no laço do próprio bot | Aceito | 2026-12-09 |
 
 ## Quando escrever um
 

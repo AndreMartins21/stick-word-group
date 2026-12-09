@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import SecretStr
 
-from app.channel.base import MidiaGrandeDemais
+from app.channel.base import MidiaGrandeDemais, SemPermissaoDeConvite
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +149,62 @@ class WahaChannel:
             return None
         return str(assunto) if assunto else None
 
+    async def group_invite_code(self, chat_id: str) -> str:
+        """`GET /api/{session}/groups/{id}/invite-code` (M67, ADR-0066). O GOWS devolve o código em
+        texto puro (não JSON; conferido num teste real em 2026-12-09); um JSON (texto ou objeto) e
+        o link inteiro também são aceitos. A recusa por permissão chega como **500** com
+        `you don't have the permission to get the group's invite link`: vira
+        `SemPermissaoDeConvite`, sem retentativa. O código nunca vai ao log nem à exceção."""
+        resposta = await self._cliente.get(f"/api/{self._session}/groups/{chat_id}/invite-code")
+        if resposta.status_code >= 400:
+            if "permission" in resposta.text.lower():
+                raise SemPermissaoDeConvite(chat_id)
+            raise httpx.HTTPStatusError(
+                f"WAHA respondeu {resposta.status_code} ao ler o convite",
+                request=resposta.request,
+                response=resposta,
+            )
+        codigo = _codigo_do_convite(resposta)
+        if not codigo:
+            raise ValueError("o WAHA não devolveu um código de convite")
+        return codigo
+
+    async def group_join_approval_required(self, chat_id: str) -> bool | None:
+        """`GET /api/{session}/groups/{id}`: `IsJoinApprovalRequired` no GOWS."""
+        try:
+            corpo = (await self._get(f"/api/{self._session}/groups/{chat_id}")).json()
+        except Exception:
+            logger.warning("não consegui ler a configuração do grupo", exc_info=True)
+            return None
+        valor = corpo.get("IsJoinApprovalRequired") if isinstance(corpo, dict) else None
+        return valor if isinstance(valor, bool) else None
+
+    async def bot_in_group(self, chat_id: str) -> bool | None:
+        """Compara os ids de `participants/v2` (número ou LID) com o `me` da sessão."""
+        ids = await self.bot_ids()
+        if not ids:
+            return None
+        try:
+            resposta = await self._get(f"/api/{self._session}/groups/{chat_id}/participants/v2")
+            participantes = resposta.json()
+        except Exception:
+            logger.warning("não consegui ler os participantes do grupo", exc_info=True)
+            return None
+        return any(
+            re.sub(r"\D", "", str(p.get("id", "")).split("@", 1)[0]) in ids
+            for p in participantes
+            if isinstance(p, dict)
+        )
+
+    async def join_group(self, code: str) -> str:
+        """`POST /api/{session}/groups/join` com `{"code": ...}` -> `{"id": "...@g.us"}`. O código
+        vai só no corpo (nunca no caminho, que é o que os avisos de falha registram)."""
+        resposta = await self._com_retentativas(
+            "POST", f"/api/{self._session}/groups/join", json={"code": code}, tentativas=1
+        )
+        corpo = resposta.json()
+        return str(corpo.get("id") or "") if isinstance(corpo, dict) else ""
+
     async def session_status(self) -> str:
         resposta = await self._get(f"/api/sessions/{self._session}")
         status = resposta.json()["status"]
@@ -273,3 +329,15 @@ class WahaChannel:
         if ultimo_erro is None:
             raise RuntimeError("_com_retentativas terminou sem sucesso nem erro registrado")
         raise ultimo_erro
+
+
+def _codigo_do_convite(resposta: httpx.Response) -> str:
+    """O código, de um texto puro, de um JSON com texto ou de um objeto com um campo de texto;
+    um link inteiro vira só o código (a parte depois da última barra)."""
+    try:
+        bruto: object = resposta.json()
+    except ValueError:
+        bruto = resposta.text
+    if isinstance(bruto, dict):
+        bruto = next((v for v in bruto.values() if isinstance(v, str)), "")
+    return str(bruto).strip().strip('"').rstrip("/").rsplit("/", 1)[-1]

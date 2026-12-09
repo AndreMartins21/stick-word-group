@@ -4,6 +4,7 @@
     espacos/{espaco_id}/profile/me                    espacos/{espaco_id}/session/current
     espacos/{espaco_id}/entries/{slug}                espacos/{espaco_id}/entries/{slug}/sentences/{auto}
     processed/{message_id}                            lids/{lid}
+    convites/{grupo}  (M67, código sensível)          meta/reentrada  (M68)
 
 `processed.expira_em` é o campo da política de TTL de 7 dias (criada em `infra/terraform/main.tf`).
 `proximo_tick` espelha o perfil (ver `proximo_tick` em `repo/base.py`): a consulta dos lembretes
@@ -24,6 +25,7 @@ from google.api_core.exceptions import AlreadyExists
 from google.cloud import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
+from app.domain.convites import Convite, EstadoReentrada, StatusConvite, StatusReentrada
 from app.domain.models import (
     Entry,
     Estado,
@@ -379,6 +381,57 @@ class FirestoreBanco:
     def remover_grupo_pendente(self, grupo_id: str) -> None:
         self._db.collection("grupos_pendentes").document(grupo_id).delete()
 
+    # --- Link de convite e reentrada (M67/M68, ADR-0066) ------------------------------------
+
+    def obter_convite(self, grupo_id: str) -> Convite | None:
+        dados = self._db.collection("convites").document(grupo_id).get().to_dict()
+        return _convite_de(grupo_id, dados) if dados else None
+
+    def salvar_convite(self, convite: Convite) -> None:
+        self._db.collection("convites").document(convite.grupo_id).set(_dict_do_convite(convite))
+
+    def listar_convites_vencidos(self, agora: datetime, limite: int) -> list[Convite]:
+        consulta = (
+            self._db.collection("convites")
+            .where(filter=FieldFilter("proxima_leitura", "<=", agora))
+            .order_by("proxima_leitura")
+            .limit(limite)
+        )
+        return [_convite_de(d.id, dados) for d in consulta.stream() if (dados := d.to_dict())]
+
+    def listar_convites(self) -> list[Convite]:
+        convites = [
+            _convite_de(d.id, dados)
+            for d in self._db.collection("convites").stream()
+            if (dados := d.to_dict())
+        ]
+        return sorted(convites, key=lambda c: c.grupo_id)
+
+    def obter_estado_reentrada(self) -> EstadoReentrada:
+        dados = self._db.collection("meta").document("reentrada").get().to_dict()
+        if not dados:
+            return EstadoReentrada()
+        return EstadoReentrada(
+            ativa=bool(dados.get("ativa", False)),
+            pausada=bool(dados.get("pausada", False)),
+            iniciada_em=dados.get("iniciada_em"),
+            proxima_entrada_em=dados.get("proxima_entrada_em"),
+            falhas_seguidas=int(dados.get("falhas_seguidas", 0)),
+            fila=tuple(dados.get("fila", ())),
+        )
+
+    def salvar_estado_reentrada(self, estado: EstadoReentrada) -> None:
+        self._db.collection("meta").document("reentrada").set(
+            {
+                "ativa": estado.ativa,
+                "pausada": estado.pausada,
+                "iniciada_em": estado.iniciada_em,
+                "proxima_entrada_em": estado.proxima_entrada_em,
+                "falhas_seguidas": estado.falhas_seguidas,
+                "fila": list(estado.fila),
+            }
+        )
+
     # --- Snapshot de métricas (M28, seção 12) -----------------------------------------------
 
     def listar_espacos(self) -> list[EspacoResumo]:
@@ -431,3 +484,39 @@ class FirestoreBanco:
     def obter_uso_por_espaco_do_dia(self, dia: date) -> dict[str, float]:
         dados = self._db.collection("uso").document(dia.isoformat()).get().to_dict() or {}
         return {e: float(v) for e, v in (dados.get("espacos") or {}).items()}
+
+
+def _dict_do_convite(c: Convite) -> dict[str, Any]:
+    return {
+        "codigo": c.codigo,
+        "status": c.status.value,
+        "lido_em": c.lido_em,
+        "proxima_leitura": c.proxima_leitura,
+        "ultima_presenca": c.ultima_presenca,
+        "ids_do_bot": list(c.ids_do_bot),
+        "falhas_seguidas": c.falhas_seguidas,
+        "aprovacao_exigida": c.aprovacao_exigida,
+        "avisos_enviados": c.avisos_enviados,
+        "ultimo_aviso_em": c.ultimo_aviso_em,
+        "reentrada": c.reentrada.value if c.reentrada else None,
+        "reentrada_em": c.reentrada_em,
+    }
+
+
+def _convite_de(grupo_id: str, dados: dict[str, Any]) -> Convite:
+    reentrada = dados.get("reentrada")
+    return Convite(
+        grupo_id=grupo_id,
+        codigo=dados.get("codigo"),
+        status=StatusConvite(dados.get("status", StatusConvite.NAO_LIDO.value)),
+        lido_em=dados.get("lido_em"),
+        proxima_leitura=dados.get("proxima_leitura"),
+        ultima_presenca=dados.get("ultima_presenca"),
+        ids_do_bot=tuple(dados.get("ids_do_bot", ())),
+        falhas_seguidas=int(dados.get("falhas_seguidas", 0)),
+        aprovacao_exigida=dados.get("aprovacao_exigida"),
+        avisos_enviados=int(dados.get("avisos_enviados", 0)),
+        ultimo_aviso_em=dados.get("ultimo_aviso_em"),
+        reentrada=StatusReentrada(reentrada) if reentrada else None,
+        reentrada_em=dados.get("reentrada_em"),
+    )

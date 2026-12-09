@@ -7,7 +7,8 @@ container. Camadas de segurança contra mandar mensagem sem a turma pedir (seç�
 com um `chat_id` real já aprendido de uma mensagem recebida, nunca sem fila (silêncio em vez de
 spam) e pausa depois de 3 revisões seguidas sem nenhuma resposta. Uma consulta por tick devolve só
 os grupos vencidos, então o custo não cresce com o número de grupos parados. Também fecha as
-rodadas paradas, sai dos grupos pendentes e roda o snapshot diário de métricas.
+rodadas paradas, sai dos grupos pendentes, lê os links de convite das turmas, conduz a volta aos
+grupos depois do `/rejoin` (M67/M68, ADR-0066) e roda o snapshot diário de métricas.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from app.flows.base import bloq
 from app.flows.router import Router
 from app.logging_config import id_curto, registrar_evento
 from app.repo.base import Banco, Repository
+from app.services.convites import GuardiaoDeConvites, Reentrada
 from app.services.metricas_destino import DestinoDeMetricas
 from app.services.orcamento import Orcamento, avisar_esgotado
 from app.services.snapshot import montar_snapshot, tabelas
@@ -65,6 +67,8 @@ class Agendador:
         orcamento: Orcamento | None = None,
         avisar_dono: Callable[[str], Awaitable[None]] | None = None,
         jitter_do_grupo: Callable[[str, str], timedelta] = jitter_do_espaco,
+        convites: GuardiaoDeConvites | None = None,
+        reentrada: Reentrada | None = None,
     ) -> None:
         self._router = router
         self._banco = banco
@@ -84,6 +88,10 @@ class Agendador:
         self._avisar_dono = avisar_dono
         # M55 (ADR-0053): deslocamento fixo de cada grupo (os testes fixam em zero).
         self._jitter = jitter_do_grupo
+        # M67/M68 (ADR-0066): o link de cada turma e a volta aos grupos (None = desligados). Não
+        # usam IA, então o orçamento esgotado não os pausa.
+        self._convites = convites
+        self._reentrada = reentrada
         self._parar = False
 
     def parar(self) -> None:
@@ -121,6 +129,16 @@ class Agendador:
             await self._sair_de_grupos_pendentes()
         except Exception:  # o Firestore falhando aqui não pode calar os lembretes do próximo tick
             logger.exception("falha ao sair de grupos pendentes")
+        for passo, descricao in (
+            (self._convites, "falha ao ler os links de convite; os lembretes seguem"),
+            (self._reentrada, "falha na volta aos grupos; os lembretes seguem"),
+        ):
+            if passo is None:
+                continue
+            try:
+                await passo.tick()
+            except Exception:  # o link de convite nunca pode calar os lembretes (M67/M68)
+                logger.exception(descricao)
         try:
             await self._rodar_snapshot_se_for_a_hora(agora_utc)
         except Exception:  # o snapshot nunca pode calar os lembretes (M28)

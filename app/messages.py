@@ -659,6 +659,96 @@ def grupo_desligado(nome: str | None) -> str:
     return f"✅ Turned off: {nome or 'that group'}. Its words are still saved."
 
 
+# --- Link de convite e volta aos grupos (M67/M68, ADR-0066) ------------------------------------
+
+COBERTURA_OK = "🔗"
+COBERTURA_APROVACAO = "⏳"
+COBERTURA_SEM_PERMISSAO = "⚠️"
+COBERTURA_FORA = "🚫"
+COBERTURA_DESCONHECIDA = "❔"
+LEGENDA_DA_COBERTURA = (
+    "_🔗 ok · ⏳ an admin approves my return · ⚠️ Invite via link is off · "
+    "❔ not checked yet · 🚫 I was removed_"
+)
+
+CONVITE_DESLIGADO = (
+    "🔗 Quick setup for this class: please ask a group admin to turn on *Invite via link* "
+    "(Group info → Group permissions). If my number ever changes, that's how I come back on my "
+    "own, with everything you studied saved."
+)
+
+VOLTEI_AO_GRUPO = (
+    "👋 Hi, class! I'm back with a new number. Everything you studied is saved. "
+    "Please save this contact. 🙌"
+)
+
+
+def _lista_de_turmas(nomes: Sequence[str | None]) -> list[str]:
+    return [f"• {nome or '(no name)'}" for nome in nomes]
+
+
+def convites_desligados_para_o_dono(nomes: Sequence[str | None]) -> str:
+    return "\n".join(
+        [
+            "🔗 *Invite via link is off* in these classes, so I couldn't come back on my own if my "
+            "number changed:",
+            *_lista_de_turmas(nomes),
+            "I already asked them in the group. See /groups.",
+        ]
+    )
+
+
+REJOIN_USO = (
+    "Use /rejoin to come back to the groups, /rejoin status to follow, /rejoin stop to pause."
+)
+REJOIN_JA_RODANDO = "🔁 I'm already rejoining the groups. Use /rejoin status to follow."
+REJOIN_RETOMADO = "▶️ Rejoining again from where I stopped. Use /rejoin status to follow."
+REJOIN_PAUSADO = "⏸️ Paused. Use /rejoin to continue."
+REJOIN_NADA_RODANDO = "Nothing to pause: I'm not rejoining any group."
+REJOIN_SEM_GRUPOS = (
+    "I have no group to rejoin: no active class has an invite link I saw in the last 14 days."
+)
+
+
+def rejoin_iniciado(n: int, horas: float, manuais: Sequence[str | None]) -> str:
+    linhas = [
+        f"🔁 Rejoining {n} {'class' if n == 1 else 'classes'}, one every few minutes "
+        f"(about {max(1, round(horas))} h). The most active ones go first.",
+        "Use /rejoin status to follow and /rejoin stop to pause.",
+    ]
+    if manuais:
+        linhas += ["", "⚠️ These need a group admin to add me by hand:", *_lista_de_turmas(manuais)]
+    return "\n".join(linhas)
+
+
+def rejoin_status(
+    *,
+    ativa: bool,
+    pausada: bool,
+    feitos: int,
+    na_fila: int,
+    aguardando: Sequence[str | None],
+    falharam: Sequence[str | None],
+) -> str:
+    if ativa:
+        cabecalho = "⏸️ *Rejoin paused*" if pausada else "🔁 *Rejoining the groups*"
+    else:
+        cabecalho = "✅ *Rejoin finished*" if feitos or aguardando or falharam else REJOIN_USO
+    linhas = [cabecalho, f"Back in: {feitos} · Waiting in line: {na_fila}"]
+    if aguardando:
+        linhas += ["", "⏳ Waiting for an admin to approve me:", *_lista_de_turmas(aguardando)]
+    if falharam:
+        linhas += ["", "❌ Couldn't rejoin (ask an admin to add me):", *_lista_de_turmas(falharam)]
+    return "\n".join(linhas)
+
+
+def rejoin_pausado_por_falhas(n: int) -> str:
+    return (
+        f"⏸️ I paused the rejoin after {n} failures in a row. Check that my WhatsApp session is "
+        "working, then send /rejoin to continue."
+    )
+
+
 _EMOJI_DO_NIVEL = {
     "A1-A2": "🟢",
     "A2-B1": "🟢",
@@ -679,21 +769,28 @@ def grupos(
     pendentes: Sequence[tuple[str | None, int]],
     maximo: int,
     p: str = "!",
+    marcas: Sequence[str] = (),
 ) -> str:
     """`ativos`: (nome, nível, alunos) dos grupos ativados por comando, numerados na ordem dada
     (o chamador já ordena por nível, e `/groups off N` usa a mesma ordem); `fixos`: os de
     ALLOWED_GROUPS; `pendentes`: (nome, horas até eu sair) dos grupos sem !activate. Os ativos
-    e fixos aparecem em blocos por nível, do mais básico ao mais avançado."""
+    e fixos aparecem em blocos por nível, do mais básico ao mais avançado. `marcas` (M67): o
+    marcador de cobertura de cada ativo e depois de cada fixo, na mesma ordem (vazio = sem
+    marcadores nem rodapé)."""
     if not ativos and not fixos and not pendentes:
         return f"I'm not in any group yet. Add me to one and send {p}activate there."
     linhas: list[str] = []
     if ativos or fixos:
         linhas.append(f"🏫 *Active groups* ({len(ativos)}/{maximo})")
+        prefixos = [f"{m} " for m in marcas] if marcas else [""] * (len(ativos) + len(fixos))
         itens = [
-            (f"{i}.", nome, nivel, alunos, "")
+            (f"{prefixos[i - 1]}{i}.", nome, nivel, alunos, "")
             for i, (nome, nivel, alunos) in enumerate(ativos, start=1)
         ]
-        itens += [("•", nome, nivel, alunos, " _(fixed)_") for nome, nivel, alunos in fixos]
+        itens += [
+            (f"{prefixos[len(ativos) + j]}•", nome, nivel, alunos, " _(fixed)_")
+            for j, (nome, nivel, alunos) in enumerate(fixos)
+        ]
         for nivel in sorted({item[2] for item in itens}, key=ordem_do_nivel):
             titulo = (
                 f"{_EMOJI_DO_NIVEL[nivel]} *{nivel}*"
@@ -711,6 +808,13 @@ def grupos(
             linhas.append("")
         linhas.append(f"⏳ *Waiting for a {p}activate* (I leave when the time runs out)")
         linhas += [f"• {nome or '(no name)'} — {horas}h left" for nome, horas in pendentes]
+    if marcas:
+        recuperaveis = sum(1 for m in marcas if m in {COBERTURA_OK, COBERTURA_APROVACAO})
+        linhas += [
+            "",
+            f"🔗 *Recoverable if my number changes:* {recuperaveis}/{len(marcas)}",
+            LEGENDA_DA_COBERTURA,
+        ]
     if ativos:
         linhas += ["", "_Turn one off with /groups off 1._"]
     return "\n".join(linhas)
@@ -727,7 +831,8 @@ def ajuda_do_admin(p: str = "!") -> str:
         "/groups — active and pending groups (/groups off 1 turns one off)\n"
         "/teachers — the teachers (/teachers 5531999998888 adds or removes one)\n"
         "/ranking [months] — the most engaged students and classes, as a PDF\n"
-        "/admin — the bot's admins (owner only)\n\n"
+        "/admin — the bot's admins (owner only)\n"
+        "/rejoin — after a number change, come back to the groups by their links (owner only)\n\n"
         f"In a group: {p}activate [name] and {p}deactivate. Studying happens in the groups."
     )
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Protocol
 
+from app.domain.convites import Convite, EstadoReentrada
 from app.domain.models import (
     Entry,
     Membro,
@@ -199,6 +200,29 @@ class Banco(Protocol):
     def listar_grupos_pendentes(self) -> list[tuple[str, datetime]]: ...
 
     def remover_grupo_pendente(self, grupo_id: str) -> None: ...
+
+    # --- Link de convite e reentrada (M67/M68, ADR-0066) ------------------------------------
+
+    def obter_convite(self, grupo_id: str) -> Convite | None: ...
+
+    def salvar_convite(self, convite: Convite) -> None:
+        """Grava o documento inteiro de `convites/{grupo}` (o código é sensível: nunca logado)."""
+        ...
+
+    def listar_convites_vencidos(self, agora: datetime, limite: int) -> list[Convite]:
+        """Os de `proxima_leitura <= agora`, os mais atrasados primeiro, no máximo `limite`. Uma
+        consulta por tick; convite sem próxima leitura (grupo desativado ou bot removido) não volta."""
+        ...
+
+    def listar_convites(self) -> list[Convite]:
+        """Todos (para o `/groups`, o `/rejoin` e a primeira passada); não é chamado por tick."""
+        ...
+
+    def obter_estado_reentrada(self) -> EstadoReentrada:
+        """`meta/reentrada`; sem documento, uma reentrada parada."""
+        ...
+
+    def salvar_estado_reentrada(self, estado: EstadoReentrada) -> None: ...
 
     # --- Snapshot de métricas (M28, seção 12) -----------------------------------------------
 

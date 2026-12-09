@@ -9,7 +9,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from app.channel.base import MidiaGrandeDemais
+from app.channel.base import MidiaGrandeDemais, SemPermissaoDeConvite
 from app.channel.waha import WahaChannel
 
 
@@ -439,3 +439,161 @@ async def test_download_media_tenta_de_novo_em_5xx() -> None:
     await canal.aclose()
 
     assert conteudo == b"ogg"
+
+
+# --- Link de convite e volta aos grupos (M67/M68, ADR-0066) -------------------------------------
+# As respostas imitam o que o GOWS devolveu num teste real (2026-12-09): o código em texto puro e
+# a recusa por permissão como 500.
+
+GRUPO = "120363000000000001@g.us"
+CODIGO = "AbCdEfGhIjKlMnOpQrStUv"
+
+
+@pytest.mark.parametrize(
+    "resposta",
+    [
+        httpx.Response(200, text=CODIGO),
+        httpx.Response(200, json=CODIGO),
+        httpx.Response(200, json=f"https://chat.whatsapp.com/{CODIGO}"),
+        httpx.Response(200, json={"inviteCode": CODIGO}),
+    ],
+)
+async def test_group_invite_code_aceita_texto_json_e_link(resposta: httpx.Response) -> None:
+    caminhos: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        caminhos.append(request.url.path)
+        return resposta
+
+    canal = _canal(httpx.MockTransport(handler))
+    assert await canal.group_invite_code(GRUPO) == CODIGO
+    await canal.aclose()
+
+    assert caminhos == [f"/api/default/groups/{GRUPO}/invite-code"]
+
+
+async def test_recusa_por_permissao_vira_sem_permissao_sem_retentativa() -> None:
+    chamadas: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        chamadas.append(request.url.path)
+        return httpx.Response(
+            500,
+            json={
+                "statusCode": 500,
+                "exception": {
+                    "message": "2 UNKNOWN: you don't have the permission to get the group's "
+                    "invite link"
+                },
+            },
+        )
+
+    canal = _canal(httpx.MockTransport(handler))
+    with pytest.raises(SemPermissaoDeConvite):
+        await canal.group_invite_code(GRUPO)
+    await canal.aclose()
+
+    assert len(chamadas) == 1
+
+
+async def test_outra_falha_ao_ler_o_convite_levanta_sem_o_corpo_na_mensagem() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(502, text="gateway caiu")
+
+    canal = _canal(httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError) as erro:
+        await canal.group_invite_code(GRUPO)
+    await canal.aclose()
+
+    assert "gateway" not in str(erro.value)
+
+
+async def test_join_group_manda_o_codigo_no_corpo_uma_vez_e_devolve_o_id() -> None:
+    requisicoes: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requisicoes.append(request)
+        return httpx.Response(200, json={"id": GRUPO})
+
+    canal = _canal(httpx.MockTransport(handler))
+    assert await canal.join_group(CODIGO) == GRUPO
+    await canal.aclose()
+
+    assert len(requisicoes) == 1
+    assert requisicoes[0].method == "POST"
+    assert requisicoes[0].url.path == "/api/default/groups/join"
+    assert CODIGO not in str(requisicoes[0].url)
+    assert json.loads(requisicoes[0].content) == {"code": CODIGO}
+
+
+async def test_join_group_nao_tenta_de_novo_num_5xx() -> None:
+    chamadas: list[int] = []
+
+    def handler(_: httpx.Request) -> httpx.Response:
+        chamadas.append(1)
+        return httpx.Response(500, json={})
+
+    canal = _canal(httpx.MockTransport(handler))
+    with pytest.raises(httpx.HTTPStatusError):
+        await canal.join_group(CODIGO)
+    await canal.aclose()
+
+    assert len(chamadas) == 1
+
+
+def _sessao_e_participantes(participantes: list[dict[str, str]]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/sessions/default":
+            return httpx.Response(
+                200,
+                json={"status": "WORKING", "me": {"id": "5531988887777@c.us", "lid": "111@lid"}},
+            )
+        if request.url.path.endswith("/participants/v2"):
+            return httpx.Response(200, json=participantes)
+        return httpx.Response(404)
+
+    return httpx.MockTransport(handler)
+
+
+@pytest.mark.parametrize(
+    ("participantes", "esperado"),
+    [
+        ([{"id": "111@lid", "role": "participant"}], True),  # o GOWS lista pelo LID
+        ([{"id": "5531988887777@c.us", "role": "admin"}], True),
+        ([{"id": "222@lid", "role": "participant"}], False),
+    ],
+)
+async def test_bot_in_group_compara_com_o_numero_e_o_lid_do_bot(
+    participantes: list[dict[str, str]], esperado: bool
+) -> None:
+    canal = _canal(_sessao_e_participantes(participantes))
+    assert await canal.bot_in_group(GRUPO) is esperado
+    await canal.aclose()
+
+
+async def test_bot_in_group_sem_saber_quem_e_o_bot_devolve_none() -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(500)
+
+    canal = _canal(httpx.MockTransport(handler))
+    assert await canal.bot_in_group(GRUPO) is None
+    await canal.aclose()
+
+
+@pytest.mark.parametrize(
+    ("corpo", "esperado"),
+    [
+        ({"IsJoinApprovalRequired": True, "MemberAddMode": "all_member_add"}, True),
+        ({"IsJoinApprovalRequired": False}, False),
+        ({"subject": "Turma"}, None),  # outro engine: não dá para saber
+    ],
+)
+async def test_group_join_approval_required_le_o_campo_do_gows(
+    corpo: dict[str, object], esperado: bool | None
+) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=corpo)
+
+    canal = _canal(httpx.MockTransport(handler))
+    assert await canal.group_join_approval_required(GRUPO) is esperado
+    await canal.aclose()

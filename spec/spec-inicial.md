@@ -192,7 +192,15 @@ deduplicação) e sem chamar a IA. Para o dono e os admins:
   para o bot sair, e `/groups off N` desativa o grupo N da lista. O nome é o do `!activate` ou, sem
   ele, o assunto do grupo no WhatsApp; os ativos (e os fixos) aparecem em blocos por nível, do mais
   básico ao mais avançado, cada um com o número de alunos (membros cadastrados que não são staff), e
-  a numeração do `off N` segue essa ordem.
+  a numeração do `off N` segue essa ordem. M67 (ADR-0066): cada turma ativa ou fixa ganha na frente
+  o marcador de cobertura do link de convite (`🔗` recuperável, `⏳` volta com aprovação de admin,
+  `⚠️` "Convidar via link" desligada, `❔` ainda não lido ou com erro, `🚫` o bot foi removido), e o
+  rodapé mostra `Recoverable if my number changes: X/Y` e a legenda.
+- `/rejoin` (só o dono, M68, ADR-0066), depois de parear o número novo: volta às turmas pelo link
+  guardado, um grupo a cada 4 a 8 min (sorteado), as mais ativas (respostas dos últimos 30 dias)
+  primeiro. Só turmas ativas com código, em que o bot esteve nos últimos 14 dias e de onde não foi
+  removido; a resposta lista as que precisam de um admin. `/rejoin status` mostra os que voltaram,
+  a fila e quem espera aprovação ou falhou; `/rejoin stop` pausa e `/rejoin` retoma.
 - `/admin`, `/admin add NUMERO` e `/admin remove NUMERO` (só o dono) gerenciam os admins.
 - `/teachers`, `/teachers NUMERO` (alterna, M59), `/teachers add NUMERO` e `/teachers remove NUMERO`
   (admins e dono, M57, ADR-0055; `/teacher` vale também) gerenciam os professores globais.
@@ -578,6 +586,13 @@ processed/{message_id}     { criado_em, expira_em }     # deduplicação; polít
                            # M15: `processed/aviso_{sha256(numero)}` é a marca do aviso "sem plano" (1 por semana)
 admins/{numero}            { adicionado_em, adicionado_por }          # M15 (ADR-0018): os admins, além do dono
 grupos_pendentes/{grupo}   { visto_em }   # M15: grupo em que o bot está sem ativação; sai depois de 24h
+convites/{grupo}           { codigo?, status:"nao_lido"|"ok"|"sem_permissao"|"fora_do_grupo"|"erro", lido_em?,
+                             proxima_leitura?, ultima_presenca?, ids_do_bot[], falhas_seguidas,
+                             aprovacao_exigida?, avisos_enviados, ultimo_aviso_em?,
+                             reentrada?:"na_fila"|"feito"|"aguardando_aprovacao"|"falhou", reentrada_em? }
+                           # M67/M68 (ADR-0066): o link de cada turma. `codigo` é SENSÍVEL (quem o tem entra
+                           # no grupo): nunca vai a log, métricas ou WhatsApp. Sem proxima_leitura = não lê mais.
+meta/reentrada             { ativa, pausada, iniciada_em?, proxima_entrada_em?, falhas_seguidas, fila[] }   # M68
                            # espacos/{grupo} ganha, ao ativar: ativo, nome?, ativado_por, ativado_em
 espacos/{grupo}/membros/{numero}  { papel:"aluno"|"professor", nome?, entrou_em, marcado_em? }   # M16 (marcado_em: M17)
 espacos/{grupo}/respostas/{auto}  { entry, autor_id, marcado, qualidade, tipo?:"diaria"|"semanal", criado_em }              # M17 (marcado é sempre false desde o M35)
@@ -646,7 +661,7 @@ conversa (ver seção 5.1 sobre o caso de áudio não configurado).
 ## 8. Canal: WAHA
 
 ### 8.1 Recebimento (`app/main.py`)
-- O WAHA envia webhooks para `http://bot:8000/waha/webhook`, pela rede interna do compose; a porta do bot **não** é publicada. Assine só os eventos `message`, `session.status` e `group.v2.join` (M15: o bot foi adicionado a um grupo; o payload traz `group.id`/`group.subject` e **não** diz quem adicionou).
+- O WAHA envia webhooks para `http://bot:8000/waha/webhook`, pela rede interna do compose; a porta do bot **não** é publicada. Assine só os eventos `message`, `session.status` e `group.v2.join` (M15: o bot foi adicionado a um grupo; o payload traz `group.id`/`group.subject` e **não** diz quem adicionou). Num grupo já ativo (readicionado, ou aprovado depois do `/rejoin`), o `group.v2.join` marca o link de convite para ler no próximo tick (M67).
 - Se o WAHA suportar HMAC de webhook, configure e valide. Se não, confie na rede interna, que fica isolada.
 - Para cada evento `message`:
   1. **Ignore `fromMe == true`**, para o bot não responder a si mesmo e não entrar em loop.
@@ -665,6 +680,8 @@ conversa (ver seção 5.1 sobre o caso de áudio não configurado).
 
 ### 8.3 Cliente (`app/channel/waha.py`)
 Implemente `send_text`, `send_file`, `send_voice`, `send_seen`, `typing(on/off)`, `session_status` e `download_media` (M39: baixa `media.url` pelo caminho, com o host e a API key do bot), com o header `X-Api-Key` (ou o nome atual segundo a documentação). Timeouts de 15 s, até 2 novas tentativas com backoff para 5xx, logs **sem** a API key. `send_file` e `send_voice` são a exceção: timeout de 90 s e **sem** retentativa (reenviar uma resposta lenta duplicaria o arquivo ou o áudio; quem chama decide o plano B).
+
+**Link de convite (M67/M68, ADR-0066, `ChannelDeConvites`):** `group_invite_code` (`GET /api/{session}/groups/{id}/invite-code`; o GOWS responde o código em **texto puro**; a recusa por permissão chega como **500** com `you don't have the permission to get the group's invite link` e vira `SemPermissaoDeConvite`, sem retentativa), `group_join_approval_required` (`GET /api/{session}/groups/{id}`, campo `IsJoinApprovalRequired`; o GOWS **não** expõe "Convidar via link"), `bot_in_group` (`participants/v2` contra o `me` da sessão; a lista `GET /groups` fica em cache depois de sair e não serve) e `join_group` (`POST /api/{session}/groups/join` com `{"code": ...}` no corpo, uma tentativa só). Nunca chame `invite-code/revoke`. O código nunca vai a log nem a mensagem de exceção.
 
 ### 8.4 Adaptador de canal
 Crie a interface `Channel` (enviar texto, enviar arquivo, enviar voz, marcar como lido, digitando) com as implementações `WahaChannel`, `ConsoleChannel` (simulador) e `FakeChannel` (testes). A lógica de negócio **não** pode importar nada do WAHA diretamente, para que seja possível trocar por Cloud API ou Telegram no futuro.
@@ -733,6 +750,8 @@ Crie a interface `Channel` (enviar texto, enviar arquivo, enviar voz, marcar com
 | M64 | Infra em Terraform e projeto GCP próprio `stick-word-group` (seção 10, ADR-0063): `infra/terraform/` substitui os `infra/setup*.sh`; recursos renomeados de `vocabot`/`anki-whatsapp` para `stick-word-group` | `terraform validate` passa; `terraform plan` logo após o `apply` não mostra mudanças; o estado não contém valor de segredo; `make check` passa |
 | M65 | Memória por aluno no grupo (seção 5.7, ADR-0064, substitui o ADR-0011): `domain/memoria.py` (Leitner por aluno a partir de `respostas/` da diária), `srs.reagendar` por cobertura da turma, vocabulário e pergunta do semanal pela necessidade de quem é marcado (`semanal_foco`); o semanal só consome | `make check` passa; um acerto só não sobe a palavra se a turma não mostrou que sabe; com um aluno ativo, o acerto dele sobe; erros de outros derrubam; o vocabulário do semanal começa pelo que a turma esquece; cada marcado recebe a pergunta da palavra que ele errou; responder o semanal não mexe na memória nem no cartão |
 | M66 | WAHA atualizado para `gows-2026.11.1` (seção 10.7): a `gows-2026.8.2` era recusada com `Client outdated (405)`; runbook de banimento confere a versão antes de concluir que é ban; lição em `docs/ideas/lessons_learned.md` | `make check` passa; `docker compose config` valida; um WAHA local com a tag nova pareia e fica `WORKING` |
+| M67 | Link de convite diário e cobertura (seções 5.2/7.1/8.3/10.6b, ADR-0066): `domain/convites.py`, `services/convites.py:GuardiaoDeConvites` no `Agendador`, `ChannelDeConvites` (WAHA e fake), `convites/{grupo}` no `Banco`, marcadores e total no `/groups`, pedido no grupo e lista ao dono quando "Convidar via link" está desligada, leitura no `!activate` e no `group.v2.join` de turma ativa | `make check` e `make test-emulador` passam; a próxima leitura sai entre 20 h e 28 h, sorteada a cada vez; no máximo 2 leituras por tick; sem permissão, o código antigo fica e o grupo é avisado até 3 vezes (uma por semana); o dono recebe no máximo uma lista por hora; bot removido para de ser lido; número novo fora do grupo não estraga o convite; o log nunca contém o código |
+| M68 | `/rejoin` (seções 5.2/7.1/10.6b, ADR-0066): `flows/reentrada.py` (fila pelas turmas mais ativas, só as elegíveis), `services/convites.py:Reentrada` no `Agendador` (uma entrada a cada 4 a 8 min sorteados, conferida com `bot_in_group`, `VOLTEI_AO_GRUPO`), `meta/reentrada`, runbook 3B | `make check` passa; só o dono usa; a fila exclui turma removida, sem código, sem presença em 14 dias ou desativada e as lista como manuais; entrada antes da hora sorteada não acontece; aprovação pendente vira `aguardando_aprovacao`; 3 falhas seguidas pausam e avisam; `stop` pausa e `/rejoin` retoma; um restart não entra duas vezes; ao terminar, o dono recebe o resumo |
 
 **Opcional antes do M8:** subir o compose localmente (`docker compose up`) e parear um teste no próprio computador. Se fizer isso, use um volume de sessão separado, porque o número só pode ter uma sessão do WAHA ativa por vez.
 
@@ -807,6 +826,27 @@ Mostre também como ver a senha do painel **localmente e só quando eu pedir** (
 
 ### 10.6b Contingência do número (M56, ADR-0054)
 `infra/terraform/monitoring.tf` (com `alerta_email` preenchido no `terraform.tfvars`) cria o canal de e-mail e o alerta `stick-word-group-sessao-whatsapp-caiu`, baseado em log: `waha_status` com `motivo` `FAILED`, `STOPPED` ou `SCAN_QR_CODE`. O roteiro de resposta (re-parear x trocar pelo número reserva, `BOT_NUMBER`, aviso às turmas) está em `docs/runbooks/banimento-do-numero.md`.
+
+**Volta às turmas pelo link (M67/M68, ADR-0066).** O `Agendador` tem mais dois passos, que não
+usam IA e por isso não pausam com o orçamento:
+- `GuardiaoDeConvites` (M67): no primeiro tick do processo, cada turma ativa (ou fixa) sem documento
+  em `convites/` ganha a primeira leitura sorteada entre agora e 6 h. Depois, a cada tick, lê no
+  máximo 2 convites vencidos. **Ok:** guarda o código, a presença e os ids do bot, e sorteia a
+  próxima leitura em 24 h ± 4 h (de novo a cada leitura, `random.SystemRandom`). **Sem permissão:**
+  mantém o último código, pede no grupo para ligar "Convidar via link" (`messages.CONVITE_DESLIGADO`;
+  na primeira recusa e depois a cada 7 dias, até 3 vezes) e manda ao dono a lista das recém-recusadas,
+  no máximo uma mensagem por hora. **Bot fora do grupo:** com o mesmo número que o viu lá,
+  `fora_do_grupo` e para de ler; com um número novo (depois de um ban), nada muda. **Erro passageiro:**
+  nova tentativa em 30 a 90 min, e só a 3ª falha seguida marca `erro`. Grupo desativado para de ser
+  lido. O `!activate` e o `group.v2.join` de uma turma ativa marcam a leitura para o próximo tick.
+- `Reentrada` (M68): depois do `/rejoin` (seção 5.2), uma entrada por vez no horário sorteado
+  (`join_group`), conferida com `bot_in_group`. **Entrou:** `VOLTEI_AO_GRUPO` na turma e o link é
+  lido de novo. **Não entrou sem erro, ou o grupo exige aprovação:** `aguardando_aprovacao`; quando
+  um admin aprova, o `group.v2.join` leva à leitura, que marca `feito`. **Falhou:** `falhou`. Três
+  falhas seguidas pausam e avisam o dono. Ao esvaziar a fila, o dono recebe o resumo. A fila fica em
+  `meta/reentrada`, então um restart continua de onde parou.
+- **Requisito do cliente:** os termos de compromisso exigem "Convidar via link" ligada em cada grupo
+  (o bot é membro comum). A cobertura aparece no `/groups`.
 
 ### 10.7 `docker-compose.yml`
 - `waha`:
@@ -921,6 +961,10 @@ Catálogo de eventos:
 | `grupo_ativado` / `grupo_desativado` | `flows/admin.py` | `espaco` | funil de ativação de grupos |
 | `grupo_pendente` | `main.py:_registrar_pendente` | `espaco` | funil de ativação de grupos |
 | `saiu_de_grupo` | `Agendador._sair_de_grupos_pendentes` | `espaco` | grupos abandonados em 24h |
+| `convites_semeados` | `GuardiaoDeConvites.tick` (M67) | `n` | turmas antigas que ganharam a primeira leitura |
+| `convite_lido` | `GuardiaoDeConvites._ler` (M67) | `espaco`, `motivo` (`ok`\|`sem_permissao`\|`fora_do_grupo`\|`erro`\|`nao_lido`) | turmas fora dos termos (sem "Convidar via link") |
+| `reentrada_iniciada` | `flows/reentrada.py:iniciar` (M68) | `n` | tamanho da fila do `/rejoin` |
+| `reentrada_grupo` | `Reentrada.tick` (M68) | `espaco`, `motivo` (`feito`\|`aguardando_aprovacao`\|`falhou`) | andamento da volta depois de um ban |
 | `numero_sem_plano` | `main.py:_avisar_sem_plano` | — | demanda reprimida |
 | `cota_do_grupo_esgotada` | `Agendador._avisar_cotas_de_grupo` (M50) | `espaco` | grupos que gastam demais |
 | `pausa_de_orcamento` | `Router._avisar_pausa` (M46; `motivo` no M50: `dia`\|`mes`\|`grupo`) | `espaco`, `motivo` | mensagens recusadas por orçamento esgotado |

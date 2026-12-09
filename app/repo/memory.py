@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import date, datetime
 
+from app.domain.convites import Convite, EstadoReentrada
 from app.domain.models import (
     Entry,
     Estado,
@@ -148,6 +149,8 @@ class MemoryBanco:
         self._ultimo_snapshot: date | None = None  # M28
         self._uso_por_dia: dict[date, float] = {}  # M46
         self._uso_por_espaco: dict[date, dict[str, float]] = {}  # M50
+        self._convites: dict[str, Convite] = {}  # M67
+        self._reentrada = EstadoReentrada()  # M68
 
     def _meta_do_espaco(self, espaco_id: str) -> _EspacoMeta:
         return self._espacos_meta.setdefault(espaco_id, _EspacoMeta(tipo=tipo_do_espaco(espaco_id)))
@@ -262,6 +265,32 @@ class MemoryBanco:
 
     def remover_grupo_pendente(self, grupo_id: str) -> None:
         self._pendentes.pop(grupo_id, None)
+
+    # --- Link de convite e reentrada (M67/M68, ADR-0066) ------------------------------------
+
+    def obter_convite(self, grupo_id: str) -> Convite | None:
+        return self._convites.get(grupo_id)
+
+    def salvar_convite(self, convite: Convite) -> None:
+        self._convites[convite.grupo_id] = convite
+
+    def listar_convites_vencidos(self, agora: datetime, limite: int) -> list[Convite]:
+        vencidos = [
+            c
+            for c in self._convites.values()
+            if c.proxima_leitura is not None and c.proxima_leitura <= agora
+        ]
+        vencidos.sort(key=lambda c: (c.proxima_leitura, c.grupo_id))
+        return vencidos[:limite]
+
+    def listar_convites(self) -> list[Convite]:
+        return sorted(self._convites.values(), key=lambda c: c.grupo_id)
+
+    def obter_estado_reentrada(self) -> EstadoReentrada:
+        return self._reentrada
+
+    def salvar_estado_reentrada(self, estado: EstadoReentrada) -> None:
+        self._reentrada = estado
 
     # --- Snapshot de métricas (M28, seção 12) -----------------------------------------------
 
